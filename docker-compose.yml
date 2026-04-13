@@ -1,0 +1,172 @@
+# ─────────────────────────────────────────────────────────────
+#  Agent Platform – Docker Compose
+# ─────────────────────────────────────────────────────────────
+
+x-common-healthcheck: &common-healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 15s
+
+services:
+
+  # ── Mock LLM Providers ─────────────────────────────────────
+  mock_provider_1:
+    build:
+      context: ./services/mock_provider
+    environment:
+      PROVIDER_NAME: "provider-fast"
+      PROVIDER_MODELS: "gpt-4o-mini,gpt-3.5-turbo,claude-haiku"
+      BASE_LATENCY_MS: "100"
+      LATENCY_VARIANCE_MS: "20"
+      PRICE_PER_INPUT_TOKEN: "0.0000005"
+      PRICE_PER_OUTPUT_TOKEN: "0.0000015"
+      TOKEN_DELAY_MS: "20"
+      FAILURE_RATE: "0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      <<: *common-healthcheck
+    networks: [platform]
+
+  mock_provider_2:
+    build:
+      context: ./services/mock_provider
+    environment:
+      PROVIDER_NAME: "provider-slow"
+      PROVIDER_MODELS: "gpt-4o,gpt-4-turbo,claude-sonnet"
+      BASE_LATENCY_MS: "800"
+      LATENCY_VARIANCE_MS: "200"
+      PRICE_PER_INPUT_TOKEN: "0.000005"
+      PRICE_PER_OUTPUT_TOKEN: "0.000015"
+      TOKEN_DELAY_MS: "80"
+      FAILURE_RATE: "0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      <<: *common-healthcheck
+    networks: [platform]
+
+  mock_provider_3:
+    build:
+      context: ./services/mock_provider
+    environment:
+      PROVIDER_NAME: "provider-unstable"
+      PROVIDER_MODELS: "gpt-4o-mini,gpt-4o,claude-haiku"
+      BASE_LATENCY_MS: "300"
+      LATENCY_VARIANCE_MS: "150"
+      PRICE_PER_INPUT_TOKEN: "0.000002"
+      PRICE_PER_OUTPUT_TOKEN: "0.000006"
+      TOKEN_DELAY_MS: "40"
+      FAILURE_RATE: "0.15"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      <<: *common-healthcheck
+    networks: [platform]
+
+  # ── Agent Registry ─────────────────────────────────────────
+  agent_registry:
+    build:
+      context: ./services/agent_registry
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      <<: *common-healthcheck
+    networks: [platform]
+
+  # ── Provider Registry ──────────────────────────────────────
+  provider_registry:
+    build:
+      context: ./services/provider_registry
+    ports:
+      - "8002:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      <<: *common-healthcheck
+    networks: [platform]
+
+  # ── API Gateway ────────────────────────────────────────────
+  gateway:
+    build:
+      context: ./services/gateway
+    ports:
+      - "8000:8000"
+    environment:
+      BALANCING_STRATEGY: "health_aware"  # round_robin | weighted | latency_based | health_aware
+      PROVIDER_REGISTRY_URL: "http://provider_registry:8000"
+      AGENT_REGISTRY_URL: "http://agent_registry:8000"
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+      MLFLOW_EXPERIMENT: "llm_gateway"
+      REQUEST_TIMEOUT: "120"
+      AUTH_ENABLED: "true"
+      MASTER_API_KEY: "platform-master-key-changeme"
+      JWT_SECRET: "super-secret-jwt-key-change-in-production"
+      GUARDRAILS_ENABLED: "true"
+      # Built-in providers: name|url|api_key|models|weight|priority  (semicolon-separated)
+      BUILTIN_PROVIDERS: >
+        provider-fast|http://mock_provider_1:8000|mock-key-1|gpt-4o-mini,gpt-3.5-turbo,claude-haiku|3|2;
+        provider-slow|http://mock_provider_2:8000|mock-key-2|gpt-4o,gpt-4-turbo,claude-sonnet|1|1;
+        provider-unstable|http://mock_provider_3:8000|mock-key-3|gpt-4o-mini,gpt-4o,claude-haiku|2|1
+    depends_on:
+      mock_provider_1:
+        condition: service_healthy
+      mock_provider_2:
+        condition: service_healthy
+      mock_provider_3:
+        condition: service_healthy
+      provider_registry:
+        condition: service_healthy
+      agent_registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      <<: *common-healthcheck
+    networks: [platform]
+
+  # ── Prometheus ─────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    networks: [platform]
+
+  # ── Grafana ────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on: [prometheus]
+    networks: [platform]
+
+  # ── MLflow ─────────────────────────────────────────────────
+  mlflow:
+    build:
+      context: ./services/mlflow
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    networks: [platform]
+
+networks:
+  platform:
+    driver: bridge
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  mlflow_data:

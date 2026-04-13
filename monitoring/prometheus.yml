@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway:8000"]
+
+  - job_name: agent_registry
+    static_configs:
+      - targets: ["agent_registry:8000"]
+
+  - job_name: provider_registry
+    static_configs:
+      - targets: ["provider_registry:8000"]
+
+  - job_name: mock_provider_1
+    static_configs:
+      - targets: ["mock_provider_1:8000"]
+
+  - job_name: mock_provider_2
+    static_configs:
+      - targets: ["mock_provider_2:8000"]
+
+  - job_name: mock_provider_3
+    static_configs:
+      - targets: ["mock_provider_3:8000"]
